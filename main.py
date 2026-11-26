@@ -1,331 +1,216 @@
 #!/usr/bin/env python3
-"""news-image-20261125: one front-page image summing up the world news
-of Wednesday 25 November 2026.
+"""Front page for Wednesday 25 November 2026.
 
-Pure Python 3 standard library only. No network, no third-party
-packages, no external fonts. The picture is drawn with code -- flat
-vector shapes and a hand-built 5x7 bitmap capital font -- and written
-as a deterministic PNG (zlib level 9, no ancillary chunks), so every
-run writes identical bytes.
+Draws a 1024x1024 newspaper front page with PIL: a US-economy hero
+(Q3 GDP revised to 4.3%, October PCE 3.8%, core PCE 3.3%, Fed hike
+talk ahead of the 8-9 December meeting) and three minis below it:
+Trump-Rutte at Mar-a-Lago, Sporting 2-2 Manchester United in Lisbon,
+and the UN Day for the Elimination of Violence against Women.
 
-Run:  python3 main.py            # writes out/entry.png
-       MAKEFUN_OUTPUT_DIR=/output python3 main.py   # grader mode
-
-Front page for Wednesday 25 November 2026:
-  Hero:  US data day -- Q3 GDP revised up to 4.3% (fastest in 3 years),
-         October PCE inflation 3.8%, core PCE 3.3% (highest since
-         Nov 2023); Fed rate-hike talk grows before the 8-9 Dec meeting.
-  Minis: Trump and NATO chief Rutte meet at Mar-a-Lago -- joint call
-         for Russia not to widen the Ukraine war / Champions League in
-         Lisbon -- Sporting 2-2 Man Utd, Fernandes 2, Suarez 2,
-         Pochettino still winless / UN International Day for the
-         Elimination of Violence against Women.
+Local drawing only, no network. The PNG is byte-identical on
+every run.
 """
 
 import math
-import os
-import struct
-import zlib
+from pathlib import Path
 
-W = 1024
-H = 1024
+from PIL import Image, ImageDraw, ImageFont
 
-CREAM = (246, 239, 221)    # newsprint
-INK = (17, 17, 17)
-RED = (176, 30, 30)        # lead story only
-BLUE = (0, 47, 108)        # NATO blue / US canton
-GOLD = (212, 175, 55)      # NATO compass
-ORANGE = (232, 110, 20)    # UN campaign colour
-GREEN = (20, 110, 60)      # pitch
+SIZE = 1024
+PAPER = (247, 241, 222)
+INK = (18, 18, 18)
+RED = (178, 34, 24)
+GREEN = (30, 122, 70)
+BLUE = (29, 78, 158)
+ORANGE = (232, 106, 28)
 
+FONT_DIR = Path("/usr/share/fonts/truetype/dejavu")
+BOLD_PATH = FONT_DIR / "DejaVuSans-Bold.ttf"
+PLAIN_PATH = FONT_DIR / "DejaVuSans.ttf"
 
-# ------------------------------------------------------------------ font
-# Bitmap capitals on a 5-wide by 7-tall grid. "#" is ink, "." is blank.
-# One blank column follows each glyph, so the advance is 6 cells.
-GLYPHS = {
-    "A": (".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
-    "B": ("####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."),
-    "C": (".####", "#....", "#....", "#....", "#....", "#....", ".####"),
-    "D": ("####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."),
-    "E": ("#####", "#....", "#....", "####.", "#....", "#....", "#####"),
-    "F": ("#####", "#....", "#....", "####.", "#....", "#....", "#...."),
-    "G": (".####", "#....", "#....", "#.###", "#...#", "#...#", ".###."),
-    "H": ("#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
-    "I": (".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."),
-    "J": ("..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##.."),
-    "K": ("#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"),
-    "L": ("#....", "#....", "#....", "#....", "#....", "#....", "#####"),
-    "M": ("#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"),
-    "N": ("#...#", "##..#", "##..#", "#.#.#", "#..##", "#..##", "#...#"),
-    "O": (".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
-    "P": ("####.", "#...#", "#...#", "####.", "#....", "#....", "#...."),
-    "Q": (".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"),
-    "R": ("####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"),
-    "S": (".####", "#....", "#....", ".###.", "....#", "....#", "####."),
-    "T": ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."),
-    "U": ("#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
-    "V": ("#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."),
-    "W": ("#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#"),
-    "X": ("#...#", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "#...#"),
-    "Y": ("#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."),
-    "Z": ("#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"),
-    "0": (".###.", "#..##", "#.#.#", "##..#", "#...#", "#...#", ".###."),
-    "1": ("..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."),
-    "2": (".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"),
-    "3": ("####.", "....#", "....#", ".###.", "....#", "....#", "####."),
-    "4": ("...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."),
-    "5": ("#####", "#....", "####.", "....#", "....#", "#...#", ".###."),
-    "6": (".###.", "#....", "#....", "####.", "#...#", "#...#", ".###."),
-    "7": ("#####", "....#", "...#.", "...#.", "..#..", "..#..", "..#.."),
-    "8": (".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."),
-    "9": (".###.", "#...#", "#...#", ".####", "....#", "....#", ".###."),
-    ".": (".....", ".....", ".....", ".....", ".....", ".....", ".##.."),
-    ",": (".....", ".....", ".....", ".....", ".##..", ".##..", ".#..."),
-    ":": (".....", ".##..", ".##..", ".....", ".##..", ".##..", "....."),
-    "-": (".....", ".....", ".....", "#####", ".....", ".....", "....."),
-    "'": ("..#..", "..#..", ".#...", ".....", ".....", ".....", "....."),
-    "/": ("....#", "...#.", "...#.", "..#..", ".#...", "#....", "#...."),
-    "%": ("##..#", "##..#", "...#.", "..#..", ".#...", "#..##", "#..##"),
-    "+": (".....", "..#..", "..#..", ".###.", "..#..", "..#..", "....."),
-}
+_cache = {}
 
 
-def glyph_rows(ch):
-    """Bitmap rows for a character."""
-    return GLYPHS.get(ch)
+def face(path, size):
+    """Load (and cache) a TrueType face at the requested size."""
+    key = (str(path), size)
+    if key not in _cache:
+        _cache[key] = ImageFont.truetype(str(path), size)
+    return _cache[key]
 
 
-# ---------------------------------------------------------------- canvas
-class Page:
-    """An RGB canvas backed by one flat bytearray."""
-
-    def __init__(self, w, h, bg):
-        self.w = w
-        self.h = h
-        self.buf = bytearray(w * h * 3)
-        self.fill(0, 0, w, h, bg)
-
-    def px(self, x, y, color):
-        x = int(round(x))
-        y = int(round(y))
-        if 0 <= x < self.w and 0 <= y < self.h:
-            i = (y * self.w + x) * 3
-            self.buf[i] = color[0]
-            self.buf[i + 1] = color[1]
-            self.buf[i + 2] = color[2]
-
-    def fill(self, x0, y0, x1, y1, color):
-        x0 = max(0, int(x0))
-        y0 = max(0, int(y0))
-        x1 = min(self.w, int(x1))
-        y1 = min(self.h, int(y1))
-        if x1 <= x0 or y1 <= y0:
-            return
-        row = bytes(color) * (x1 - x0)
-        for y in range(y0, y1):
-            i = (y * self.w + x0) * 3
-            self.buf[i:i + len(row)] = row
-
-    def outline(self, x0, y0, x1, y1, color, t):
-        self.fill(x0, y0, x1, y0 + t, color)
-        self.fill(x0, y1 - t, x1, y1, color)
-        self.fill(x0, y0, x0 + t, y1, color)
-        self.fill(x1 - t, y0, x1, y1, color)
-
-    def disc(self, cx, cy, r, color):
-        cx = int(round(cx))
-        cy = int(round(cy))
-        r = int(max(1, round(r)))
-        for dy in range(-r, r + 1):
-            dx = int((r * r - dy * dy) ** 0.5)
-            for x in range(cx - dx, cx + dx + 1):
-                self.px(x, cy + dy, color)
-
-    def ellipse(self, cx, cy, rx, ry, color):
-        cx = int(round(cx))
-        cy = int(round(cy))
-        rx = int(max(1, round(rx)))
-        ry = int(max(1, round(ry)))
-        for dy in range(-ry, ry + 1):
-            dx = int(rx * (1.0 - (dy * dy) / float(ry * ry)) ** 0.5)
-            for x in range(cx - dx, cx + dx + 1):
-                self.px(x, cy + dy, color)
-
-    def line(self, x0, y0, x1, y1, color, width=1):
-        steps = int(max(abs(x1 - x0), abs(y1 - y0), 1))
-        rad = max(1.0, width / 2.0)
-        for i in range(steps + 1):
-            t = i / steps
-            self.disc(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, rad, color)
-
-    def poly(self, points, color):
-        """Fill a polygon with a scanline fill."""
-        pts = [(int(round(x)), int(round(y))) for x, y in points]
-        if len(pts) < 3:
-            return
-        ys = [p[1] for p in pts]
-        for y in range(max(0, min(ys)), min(self.h, max(ys) + 1)):
-            xs = []
-            n = len(pts)
-            for i in range(n):
-                x0, y0 = pts[i]
-                x1, y1 = pts[(i + 1) % n]
-                if (y0 <= y < y1) or (y1 <= y < y0):
-                    xs.append(x0 + (y - y0) * (x1 - x0) / (y1 - y0))
-            xs.sort()
-            for j in range(0, len(xs) - 1, 2):
-                for x in range(int(xs[j]), int(xs[j + 1]) + 1):
-                    self.px(x, y, color)
-
-    def star(self, cx, cy, r_out, r_in, color):
-        pts = []
-        for k in range(10):
-            r = r_out if k % 2 == 0 else r_in
-            a = -math.pi / 2 + k * math.pi / 5
-            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
-        self.poly(pts, color)
-
-    # ------------------------------------------------------------ text
-    def text_w(self, s, size):
-        return len(s) * 6.0 * size / 7.0
-
-    def text(self, x, y, s, size, color):
-        cell = size / 7.0
-        pix = max(1, int(round(cell)))
-        cx = float(x)
-        for ch in s:
-            if ch == " ":
-                cx += 6 * cell
-                continue
-            rows = glyph_rows(ch)
-            if rows is None:
-                cx += 6 * cell
-                continue
-            for gy, row in enumerate(rows):
-                for gx, mark in enumerate(row):
-                    if mark == "#":
-                        self.fill(cx + gx * cell, y + gy * cell,
-                                  cx + gx * cell + pix, y + gy * cell + pix,
-                                  color)
-            cx += 6 * cell
-
-    def centred(self, cx, y, s, size, color):
-        self.text(cx - self.text_w(s, size) / 2.0, y, s, size, color)
+def text_width(text, font, tracking=0):
+    """Width of text drawn with extra space between characters."""
+    if not text:
+        return 0
+    total = sum(font.getlength(ch) for ch in text)
+    return total + tracking * (len(text) - 1)
 
 
-# --------------------------------------------------------------------- png
-def _chunk(tag, data):
-    return (struct.pack(">I", len(data)) + tag + data +
-            struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+def shrink_to_fit(path, text, start, limit, tracking=0):
+    """Largest font size (stepping down by 2) that fits `limit` px."""
+    size = start
+    while size > 10:
+        font = face(path, size)
+        if text_width(text, font, tracking) <= limit:
+            return font
+        size -= 2
+    return face(path, 10)
 
 
-def write_png(path, page):
-    raw = bytearray()
-    for y in range(page.h):
-        raw.append(0)  # filter: none
-        start = y * page.w * 3
-        raw += page.buf[start:start + page.w * 3]
-    ihdr = struct.pack(">IIBBBBB", page.w, page.h, 8, 2, 0, 0, 0)
-    data = (b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) +
-            _chunk(b"IDAT", zlib.compress(bytes(raw), 9)) +
-            _chunk(b"IEND", b""))
-    with open(path, "wb") as f:
-        f.write(data)
+def tracked(draw, cx, y, text, font, fill, tracking=0):
+    """Draw text centred on cx with letter spacing."""
+    x = cx - text_width(text, font, tracking) / 2
+    for ch in text:
+        draw.text((x, y), ch, font=font, fill=fill)
+        x += font.getlength(ch) + tracking
 
 
-# -------------------------------------------------------------------- draw
-def draw():
-    p = Page(W, H, CREAM)
-    p.outline(0, 0, W, H, INK, 6)
+def centred(draw, cx, y, text, font, fill):
+    """Draw text centred on cx, top edge at y."""
+    draw.text((cx, y), text, font=font, fill=fill, anchor="ma")
 
-    # ---- Masthead ----------------------------------------------------
-    p.centred(512, 22, "WEDNESDAY 25 NOVEMBER 2026", 40, INK)
-    p.fill(48, 96, 976, 102, RED)       # red rule
-    p.fill(48, 108, 976, 110, INK)     # hairline
 
-    # ---- Hero panel: the US data day ---------------------------------
-    p.outline(40, 118, 984, 640, INK, 3)
-    p.centred(512, 134, "WASHINGTON - THE ECONOMY", 17, INK)
-    p.centred(512, 162, "GROWTH JUMPS,", 60, INK)
-    p.centred(512, 234, "PRICES STAY HOT", 60, RED)
+def four_point_star(cx, cy, outer, inner):
+    """Outline points of a compass star: N/E/S/W tips, notched sides."""
+    points = []
+    for i in range(8):
+        radius = outer if i % 2 == 0 else inner
+        angle = math.radians(-90 + i * 45)
+        points.append((cx + radius * math.cos(angle),
+                       cy + radius * math.sin(angle)))
+    return points
 
-    # Bar chart, left: Q2 2.2% vs Q3 4.3% (baseline y 540, 45 px per point).
-    base = 540
-    p.fill(120, base, 430, base + 3, INK)          # baseline
-    p.fill(150, base - 99, 230, base, INK)         # Q2 bar, 2.2%
-    p.fill(290, base - 194, 370, base, RED)        # Q3 bar, 4.3%
-    p.centred(190, base - 122, "2.2%", 16, INK)
-    p.centred(330, base - 217, "4.3%", 16, RED)
-    p.centred(190, base + 12, "Q2", 16, INK)
-    p.centred(330, base + 12, "Q3", 16, INK)
 
-    # Big figure, right: the revised growth number.
-    p.centred(740, 380, "4.3%", 110, RED)
-    p.centred(740, 500, "GDP GROWTH, Q3", 20, INK)
-    p.centred(740, 530, "FASTEST IN 3 YEARS", 20, INK)
+def draw_flag(draw, x, y, w, h):
+    """Small US flag: seven stripes and a blue canton with dot stars."""
+    bands = 7
+    for i in range(bands):
+        y0 = y + i * h // bands
+        y1 = y + (i + 1) * h // bands
+        if i % 2 == 0:
+            draw.rectangle([x, y0, x + w, y1], fill=RED)
+    canton_w = int(w * 0.52)
+    canton_h = 3 * h // bands
+    draw.rectangle([x, y, x + canton_w, y + canton_h], fill=BLUE)
+    for row in range(2):
+        for col in range(5):
+            sx = x + 10 + col * 16
+            sy = y + 8 + row * 13
+            draw.ellipse([sx - 2, sy - 2, sx + 2, sy + 2], fill=PAPER)
 
-    # Sub-lines: the inflation prints and the Fed.
-    p.centred(512, 578, "OCT PCE 3.8% - CORE 3.3%, HIGHEST SINCE NOV 2023",
-              18, INK)
-    p.centred(512, 606, "FED HIKE TALK GROWS BEFORE 8-9 DEC MEETING",
-              18, INK)
 
-    # ---- Divider -----------------------------------------------------
-    p.fill(40, 652, 984, 656, INK)
-    p.fill(361, 668, 363, 1000, INK)
-    p.fill(682, 668, 684, 1000, INK)
+def draw_masthead(draw):
+    font = shrink_to_fit(BOLD_PATH, "WEDNESDAY 25 NOVEMBER 2026", 58, 940,
+                         tracking=3)
+    tracked(draw, SIZE // 2, 28, "WEDNESDAY 25 NOVEMBER 2026", font, INK,
+            tracking=3)
+    draw.rectangle([40, 104, 984, 110], fill=RED)
 
-    # ---- Mini 1: Mar-a-Lago ------------------------------------------
-    p.centred(200, 676, "MAR-A-LAGO", 17, INK)
-    # US flag: stripes over the top half, blue canton, NATO disc below.
-    for i in range(7):
-        p.fill(70, 706 + i * 8, 330, 706 + (i + 1) * 8,
-               RED if i % 2 == 0 else CREAM)
-    p.fill(70, 706, 170, 748, BLUE)
-    for r in range(3):
-        for c in range(4):
-            p.disc(86 + c * 22, 716 + r * 12, 2, CREAM)
-    p.disc(200, 798, 36, BLUE)          # NATO compass disc
-    p.star(200, 798, 30, 12, CREAM)
-    p.disc(200, 798, 4, GOLD)
-    p.centred(200, 852, "NO WIDER WAR", 28, INK)
-    p.centred(200, 888, "TRUMP-RUTTE", 28, INK)
-    p.centred(200, 940, "TO RUSSIA ON UKRAINE", 15, INK)
-    p.centred(200, 966, "IRAN AND DEFENCE TOO", 15, INK)
 
-    # ---- Mini 2: Lisbon ----------------------------------------------
-    p.centred(522, 676, "LISBON", 17, INK)
-    p.outline(392, 706, 652, 836, INK, 3)
-    p.fill(392, 706, 652, 836, GREEN)
-    p.fill(392, 706, 652, 712, CREAM)   # pitch lines
-    p.fill(392, 830, 652, 836, CREAM)
-    p.centred(522, 724, "2 - 2", 56, CREAM)
-    p.centred(522, 800, "SPORTING - MAN UTD", 13, CREAM)
-    p.centred(522, 852, "FERNANDES 2,", 26, INK)
-    p.centred(522, 888, "SUAREZ 2", 26, INK)
-    p.centred(522, 940, "POCHETTINO STILL", 15, INK)
-    p.centred(522, 966, "WINLESS - VAR DRAMA", 15, INK)
+def draw_hero(draw):
+    draw.rectangle([40, 126, 984, 630], outline=INK, width=3)
+    centred(draw, SIZE // 2, 146, "WASHINGTON \u2014 THE ECONOMY",
+            face(PLAIN_PATH, 25), INK)
 
-    # ---- Mini 3: UN day ----------------------------------------------
-    p.centred(834, 676, "UNITED NATIONS", 17, INK)
-    p.disc(834, 771, 58, ORANGE)        # campaign orange
-    p.disc(834, 771, 44, CREAM)
-    p.centred(834, 748, "25", 48, ORANGE)
-    p.centred(834, 852, "END VIOLENCE", 26, INK)
-    p.centred(834, 888, "AGAINST WOMEN", 26, INK)
-    p.centred(834, 940, "UN DAY - 25 NOV", 15, INK)
-    p.centred(834, 966, "ORANGE THE WORLD", 15, INK)
+    head1 = shrink_to_fit(BOLD_PATH, "GROWTH JUMPS,", 80, 900)
+    centred(draw, SIZE // 2, 166, "GROWTH JUMPS,", head1, INK)
+    head2 = shrink_to_fit(BOLD_PATH, "PRICES STAY HOT", 80, 900)
+    centred(draw, SIZE // 2, 246, "PRICES STAY HOT", head2, RED)
 
-    return p
+    # Bar chart: Q2 2.2% (black) against Q3 4.3% (red), same scale.
+    base = 505
+    scale = 135 / 4.3
+    q2_h = round(2.2 * scale)
+    q3_h = round(4.3 * scale)
+    draw.rectangle([150, base - q2_h, 246, base], fill=INK)
+    draw.rectangle([296, base - q3_h, 392, base], fill=RED)
+    draw.line([120, base, 430, base], fill=INK, width=3)
+    centred(draw, 198, base - q2_h - 34, "2.2%", face(BOLD_PATH, 26), INK)
+    centred(draw, 344, base - q3_h - 34, "4.3%", face(BOLD_PATH, 26), RED)
+    centred(draw, 198, base + 8, "Q2", face(PLAIN_PATH, 24), INK)
+    centred(draw, 344, base + 8, "Q3", face(PLAIN_PATH, 24), INK)
+
+    # Giant figure on the right of the chart.
+    big = shrink_to_fit(BOLD_PATH, "4.3%", 116, 400)
+    centred(draw, 720, 352, "4.3%", big, RED)
+    centred(draw, 720, 476, "GDP GROWTH, Q3", face(BOLD_PATH, 30), INK)
+    centred(draw, 720, 510, "FASTEST IN 3 YEARS", face(BOLD_PATH, 30), INK)
+
+    centred(draw, SIZE // 2, 548,
+            "OCT PCE 3.8% \u2014 CORE 3.3%, HIGHEST SINCE NOV 2023",
+            face(BOLD_PATH, 27), INK)
+    centred(draw, SIZE // 2, 584,
+            "FED HIKE TALK GROWS BEFORE 8\u20139 DEC MEETING",
+            face(BOLD_PATH, 27), INK)
+
+
+def draw_minis(draw):
+    draw.rectangle([28, 656, 996, 662], fill=INK)
+    for x in (360, 664):
+        draw.line([x, 690, x, 985], fill=INK, width=2)
+
+    # --- Mar-a-Lago -------------------------------------------------
+    centred(draw, 200, 682, "MAR-A-LAGO", face(PLAIN_PATH, 23), INK)
+    draw_flag(draw, 58, 724, 170, 64)
+    draw.ellipse([262, 722, 330, 790], fill=BLUE)
+    draw.polygon(four_point_star(296, 756, 30, 9), fill=PAPER)
+    draw.ellipse([291, 751, 301, 761], fill=RED)
+    centred(draw, 200, 846, "NO WIDER WAR",
+            shrink_to_fit(BOLD_PATH, "NO WIDER WAR", 36, 300), INK)
+    centred(draw, 200, 884, "TRUMP\u2013RUTTE",
+            shrink_to_fit(BOLD_PATH, "TRUMP\u2013RUTTE", 36, 300), INK)
+    centred(draw, 200, 928, "TO RUSSIA ON UKRAINE:", face(PLAIN_PATH, 22),
+            INK)
+    centred(draw, 200, 954, "IRAN AND DEFENCE TOO", face(PLAIN_PATH, 22),
+            INK)
+
+    # --- Lisbon ------------------------------------------------------
+    centred(draw, 512, 682, "LISBON", face(PLAIN_PATH, 23), INK)
+    draw.rectangle([404, 716, 620, 824], fill=GREEN)
+    centred(draw, 512, 724, "2 \u2013 2", face(BOLD_PATH, 64), PAPER)
+    centred(draw, 512, 792, "SPORTING \u2013 MAN UTD", face(BOLD_PATH, 17),
+            PAPER)
+    centred(draw, 512, 846, "FERNANDES 2,",
+            shrink_to_fit(BOLD_PATH, "FERNANDES 2,", 36, 300), INK)
+    centred(draw, 512, 884, "SUAREZ 2",
+            shrink_to_fit(BOLD_PATH, "SUAREZ 2", 36, 300), INK)
+    centred(draw, 512, 928, "POCHETTINO STILL", face(PLAIN_PATH, 22), INK)
+    centred(draw, 512, 954, "WINLESS \u2014 VAR DRAMA", face(PLAIN_PATH, 22),
+            INK)
+
+    # --- United Nations ----------------------------------------------
+    centred(draw, 824, 682, "UNITED NATIONS", face(PLAIN_PATH, 23), INK)
+    draw.ellipse([770, 716, 878, 824], outline=ORANGE, width=11)
+    centred(draw, 824, 748, "25", face(BOLD_PATH, 56), ORANGE)
+    centred(draw, 824, 846, "END VIOLENCE",
+            shrink_to_fit(BOLD_PATH, "END VIOLENCE", 36, 300), INK)
+    centred(draw, 824, 884, "AGAINST WOMEN",
+            shrink_to_fit(BOLD_PATH, "AGAINST WOMEN", 36, 300), INK)
+    centred(draw, 824, 928, "UN DAY \u2014 25 NOV", face(PLAIN_PATH, 22), INK)
+    centred(draw, 824, 954, "ORANGE THE WORLD", face(PLAIN_PATH, 22), INK)
+
+
+def output_path():
+    """Harness output dir when present, else the repo's out/ folder."""
+    hosted = Path("/output/entry.png")
+    if hosted.parent.is_dir():
+        return hosted
+    local = Path(__file__).resolve().parent / "out" / "entry.png"
+    local.parent.mkdir(parents=True, exist_ok=True)
+    return local
 
 
 def main():
-    outdir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "out"
-    os.makedirs(outdir, exist_ok=True)
-    page = draw()
-    path = os.path.join(outdir, "entry.png")
-    write_png(path, page)
-    print("wrote", path)
+    image = Image.new("RGB", (SIZE, SIZE), PAPER)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([12, 12, 1012, 1012], outline=INK, width=4)
+    draw_masthead(draw)
+    draw_hero(draw)
+    draw_minis(draw)
+    target = output_path()
+    image.save(target, format="PNG")
+    print(f"wrote {target} ({target.stat().st_size} bytes)")
 
 
 if __name__ == "__main__":
